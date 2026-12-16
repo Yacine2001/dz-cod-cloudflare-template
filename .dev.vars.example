@@ -1,0 +1,17 @@
+# Cloudflare Worker secrets for local development (`next dev`, `opennextjs-cloudflare preview`).
+# In production set the same names with `wrangler secret put <NAME>`.
+# Never commit the real `.dev.vars` file.
+
+# Password used to sign in to /admin (POST /api/admin/login).
+ADMIN_PASSWORD=change-me
+
+# HMAC-SHA256 key used to sign the `admin_session` cookie (long random string).
+AUTH_SECRET=change-me-to-a-long-random-string
+
+# Public base URL of the R2 bucket (custom domain or r2.dev) used to build
+# image URLs returned by POST /api/admin/upload. No trailing slash.
+R2_PUBLIC_URL=https://pub-xxxxxxxxxxxxxxxxxxxxxxxx.r2.dev
+
+# Yalidine courier API credentials (POST /api/yalidine/sync, /api/yalidine/dispatch).
+YALIDINE_API_ID=
+YALIDINE_API_TOKEN=

@@ -2,7 +2,6 @@
 
 import { useState } from 'react';
 import { Loader2, Upload, X } from 'lucide-react';
-import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 
 async function compressImage(file: File): Promise<Blob> {
   if (!file.type.startsWith('image/')) throw new Error('Veuillez choisir un fichier image.');
@@ -33,6 +32,19 @@ async function compressImage(file: File): Promise<Blob> {
   }
 }
 
+/** Uploads one compressed image to `POST /api/admin/upload` (Cloudflare R2). */
+async function uploadImage(file: File, folder: 'products' | 'banners'): Promise<string> {
+  const blob = await compressImage(file);
+  const ext = blob.type === 'image/webp' ? 'webp' : 'jpg';
+  const form = new FormData();
+  form.append('folder', folder);
+  form.append('file', blob, `${crypto.randomUUID()}.${ext}`);
+  const response = await fetch('/api/admin/upload', { method: 'POST', body: form });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error ?? 'échec du téléversement');
+  return data.url as string;
+}
+
 export function ImageUpload({ folder, urls, multiple = false, disabled, onUploadingChange, onAppend, onRemove }: {
   folder: 'products' | 'banners'; urls: string[]; multiple?: boolean; disabled: boolean;
   onUploadingChange: (uploading: boolean) => void; onAppend: (url: string) => void; onRemove: (index: number) => void;
@@ -41,21 +53,13 @@ export function ImageUpload({ folder, urls, multiple = false, disabled, onUpload
   const [error, setError] = useState('');
   const upload = async (files: File[]) => {
     if (!files.length) return;
-    const supabase = createSupabaseBrowserClient();
-    if (!supabase) { setError('Configuration Supabase manquante.'); return; }
     setError(''); setUploading(true); onUploadingChange(true);
     const failures: string[] = [];
     try {
       for (const file of files) {
         try {
-          const blob = await compressImage(file);
-          const ext = blob.type === 'image/webp' ? 'webp' : 'jpg';
-          const random = crypto.randomUUID();
-          const path = `${folder}/${Date.now()}-${random}.${ext}`;
-          const { error } = await supabase.storage.from('store-images').upload(path, blob, { contentType: blob.type });
-          if (error) throw error;
-          const { data } = supabase.storage.from('store-images').getPublicUrl(path);
-          onAppend(data.publicUrl);
+          const url = await uploadImage(file, folder);
+          onAppend(url);
         } catch (err) {
           failures.push(`${file.name} : ${err instanceof Error ? err.message : 'échec du téléversement'}`);
         }

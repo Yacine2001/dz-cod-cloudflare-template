@@ -1,10 +1,11 @@
 import { redirect } from 'next/navigation';
-import { createSupabaseServerClient } from '@/lib/supabase/server';
+import { cookies } from 'next/headers';
+import { SESSION_COOKIE, verifyAdminSessionToken } from '@/lib/admin/session';
 
 export default async function ProtectedAdminLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  const supabase = await createSupabaseServerClient();
-  if (!supabase) redirect('/admin/login?reason=missing-config');
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) redirect('/admin/login');
+  const cookieStore = await cookies();
+  const token = cookieStore.get(SESSION_COOKIE)?.value;
+  const valid = await verifyAdminSessionToken(token);
+  if (!valid) redirect('/admin/login?next=/admin');
   return children;
 }
