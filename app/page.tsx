@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import {
   ArrowLeft, ArrowRight, ArrowUpRight, Check, ChevronDown, ChevronLeft,
   ChevronRight, Heart, Menu, MessageCircle, Minus, Plus, Search, ShieldCheck,
@@ -52,7 +51,7 @@ function CodForm({ subtotal, lang, t, items, rates, compact = false }: { subtota
   const [deliveryType, setDeliveryType] = useState<'home' | 'desk'>('home');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [orderNumber, setOrderNumber] = useState<number | null>(null);
+  const [orderNumber, setOrderNumber] = useState<string | null>(null);
   const activeWilaya = activeRates.find((item) => item.code === wilayaCode) ?? activeRates[0];
   const shipping = activeWilaya ? (deliveryType === 'home' ? activeWilaya.home : activeWilaya.desk) : 0;
   const field = 'w-full rounded-xl border border-[#E8E3DA] bg-white/80 px-3.5 py-3 text-[13px] text-ink placeholder:text-[#9B958D] transition focus:border-sand';
@@ -62,23 +61,32 @@ function CodForm({ subtotal, lang, t, items, rates, compact = false }: { subtota
     const normalized = phone.replace(/[\s.-]/g, '');
     if (!/^0[567]\d{8}$/.test(normalized)) { setError(t.phoneError); return; }
     if (!activeWilaya) { setError(lang === 'ar' ? 'لا توجد ولاية مفعّلة للتوصيل حاليًا.' : 'Aucun tarif de livraison actif. Contactez la boutique.'); return; }
-    const client = createSupabaseBrowserClient();
-    if (!client) { setError(lang === 'ar' ? 'إعدادات المتجر غير مكتملة.' : 'Configuration Supabase manquante.'); return; }
     const popup = whatsapp ? window.open('', '_blank') : null;
     setBusy(true);
-    const { data, error: insertError } = await client.rpc('create_public_order', {
-      p_customer_name: name.trim(), p_phone: normalized, p_wilaya_code: Number(activeWilaya.code),
-      p_commune: commune.trim(), p_delivery_type: deliveryType, p_items: items,
-      p_subtotal_dzd: subtotal, p_shipping_dzd: shipping, p_total_dzd: subtotal + shipping,
-    });
-    setBusy(false);
-    if (insertError || data == null || !Number.isFinite(Number(data))) {
-      popup?.close(); setError(insertError?.message ?? (lang === 'ar' ? 'تعذر تسجيل الطلب.' : 'Impossible d’enregistrer la commande.')); return;
+    let created: { order_number: string; subtotal_dzd: number; shipping_fee_dzd: number; total_dzd: number } | null = null;
+    try {
+      const response = await fetch('/api/orders', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customer_name: name.trim(), phone: normalized, wilaya_code: Number(activeWilaya.code),
+          delivery_type: deliveryType, commune: commune.trim(), items,
+        }),
+      });
+      const data: any = await response.json().catch(() => ({}));
+      if (!response.ok || !data?.order_number) throw new Error(data?.error ?? (lang === 'ar' ? 'تعذر تسجيل الطلب.' : 'Impossible d’enregistrer la commande.'));
+      created = data;
+    } catch (err) {
+      setBusy(false);
+      popup?.close();
+      setError(err instanceof Error ? err.message : (lang === 'ar' ? 'تعذر تسجيل الطلب.' : 'Impossible d’enregistrer la commande.'));
+      return;
     }
-    const generatedOrderNumber = Number(data);
+    setBusy(false);
+    if (!created) return;
+    const generatedOrderNumber = created.order_number;
     if (whatsapp) {
       const itemLines = items.map((item) => `${item.quantity} × ${lang === 'ar' ? item.title_ar : item.title_fr} · ${formatDzd(item.unit_price_dzd)}`).join('\n');
-      const text = `Commande #${generatedOrderNumber}\n${itemLines}\n${t.fullName}: ${name}\n${t.phone}: ${normalized}\n${t.wilaya}: ${lang === 'ar' ? activeWilaya.ar : activeWilaya.fr}, ${commune}\n${deliveryType === 'home' ? t.home : t.desk}\n${t.total}: ${formatDzd(subtotal + shipping)}`;
+      const text = `Commande #${generatedOrderNumber}\n${itemLines}\n${t.fullName}: ${name}\n${t.phone}: ${normalized}\n${t.wilaya}: ${lang === 'ar' ? activeWilaya.ar : activeWilaya.fr}, ${commune}\n${deliveryType === 'home' ? t.home : t.desk}\n${t.total}: ${formatDzd(created.total_dzd)}`;
       if (popup) popup.location.href = `https://wa.me/?text=${encodeURIComponent(text)}`;
     }
     setOrderNumber(generatedOrderNumber);
@@ -140,25 +148,28 @@ export default function Storefront() {
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
-      const client = createSupabaseBrowserClient();
-      if (!client) { setStoreError(lang === 'ar' ? 'إعدادات Supabase غير موجودة. أضف عنوان المشروع ومفتاح anon.' : 'Configuration Supabase absente. Ajoutez NEXT_PUBLIC_SUPABASE_URL et NEXT_PUBLIC_SUPABASE_ANON_KEY.'); setStoreLoading(false); return; }
-      const [productRes, categoryRes, bannerRes, rateRes] = await Promise.all([
-        client.from('products').select('*').eq('in_stock', true).order('created_at', { ascending: false }),
-        client.from('categories').select('id,name_fr,name_ar,slug,display_order').order('display_order'),
-        client.from('banners').select('id,image_url,title_fr,title_ar,link_slug,is_active').eq('is_active', true),
-        client.from('shipping_rates').select('*').eq('is_active', true).order('wilaya_code'),
-      ]);
+      let store: any = null;
+      try {
+        const response = await fetch('/api/storefront', { cache: 'no-store' });
+        const body: any = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(body?.error ?? (lang === 'ar' ? 'تعذر تحميل المتجر.' : 'Impossible de charger la boutique.'));
+        store = body;
+      } catch (err) {
+        if (!cancelled) {
+          setStoreError(err instanceof Error ? err.message : (lang === 'ar' ? 'تعذر تحميل المتجر.' : 'Impossible de charger la boutique.'));
+          setStoreLoading(false);
+        }
+        return;
+      }
       if (cancelled) return;
-      const failure = productRes.error || categoryRes.error || bannerRes.error || rateRes.error;
-      if (failure) setStoreError(failure.message);
-      setCategories((categoryRes.data ?? []).map((c:any)=>({id:c.id,slug:c.slug,fr:c.name_fr,ar:c.name_ar})));
-      setProducts((productRes.data ?? []).map((row:any)=>{
+      setCategories((store.categories ?? []).map((c:any)=>({id:c.id,slug:c.slug,fr:c.name_fr,ar:c.name_ar})));
+      setProducts((store.products ?? []).map((row:any)=>{
         const variants:Variant[]=(Array.isArray(row.colors)?row.colors:[]).map((c:any,i:number)=>({id:String(c.hex||`${row.id}-${i}`).toLowerCase(),name:String(c.name_fr??'Couleur'),nameAr:String(c.name_ar??'لون'),hex:String(c.hex??'#C8B49A'),images:Array.isArray(c.images)?c.images.filter((image:any)=>typeof image==='string'):[]})).map((v:Variant)=>({...v,images:v.images.length?v.images:['']}));
         if (variants.length === 0) variants.push({id:`${row.id}-default`,name:'',nameAr:'',hex:'#C8B49A',images:['']});
-        return {id:row.id,title:row.title_fr,titleAr:row.title_ar,description:row.description_fr??'',descriptionAr:row.description_ar??'',price:Number(row.price_dzd),oldPrice:row.original_price_dzd==null?undefined:Number(row.original_price_dzd),category:(categoryRes.data??[]).find((c:any)=>c.id===row.category_id)?.slug??'',sizes:Array.isArray(row.sizes)?row.sizes:[],rating:0,reviews:0,variants,inStock:Boolean(row.in_stock)} as Product;
+        return {id:row.id,title:row.title_fr,titleAr:row.title_ar,description:row.description_fr??'',descriptionAr:row.description_ar??'',price:Number(row.price_dzd),oldPrice:row.original_price_dzd==null?undefined:Number(row.original_price_dzd),category:(store.categories??[]).find((c:any)=>c.id===row.category_id)?.slug??'',sizes:Array.isArray(row.sizes)?row.sizes:[],rating:0,reviews:0,variants,inStock:Boolean(row.in_stock)} as Product;
       }));
-      setBanners((bannerRes.data ?? []).map((b:any)=>({id:b.id,image:b.image_url,title:b.title_fr,titleAr:b.title_ar,slug:b.link_slug})));
-      setRates((rateRes.data ?? []).map((r:any)=>({code:String(r.wilaya_code),fr:r.wilaya_name_fr,ar:r.wilaya_name_ar,home:Number(r.home_price_dzd),desk:Number(r.desk_price_dzd),active:Boolean(r.is_active)})));
+      setBanners((store.banners ?? []).map((b:any)=>({id:b.id,image:b.image_url,title:b.title_fr,titleAr:b.title_ar,slug:b.link_slug})));
+      setRates((store.shipping_rates ?? []).map((r:any)=>({code:String(r.wilaya_code),fr:r.wilaya_name_fr,ar:r.wilaya_name_ar,home:Number(r.home_price_dzd),desk:Number(r.desk_price_dzd),active:Boolean(r.is_active)})));
       setStoreLoading(false);
     };
     void load();
