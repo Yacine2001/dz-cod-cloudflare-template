@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { trackAddToCart, trackInitiateCheckout, trackPurchase, trackViewContent } from '@/lib/pixels';
 import {
   ArrowLeft, ArrowRight, ArrowUpRight, Check, ChevronDown, ChevronLeft,
   ChevronRight, Heart, Menu, MessageCircle, Minus, Plus, Search, ShieldCheck,
@@ -89,6 +90,7 @@ function CodForm({ subtotal, lang, t, items, rates, compact = false }: { subtota
       const text = `Commande #${generatedOrderNumber}\n${itemLines}\n${t.fullName}: ${name}\n${t.phone}: ${normalized}\n${t.wilaya}: ${lang === 'ar' ? activeWilaya.ar : activeWilaya.fr}, ${commune}\n${deliveryType === 'home' ? t.home : t.desk}\n${t.total}: ${formatDzd(created.total_dzd)}`;
       if (popup) popup.location.href = `https://wa.me/?text=${encodeURIComponent(text)}`;
     }
+    trackPurchase(created.order_number, created.total_dzd, items.reduce((sum, item) => sum + item.quantity, 0));
     setOrderNumber(generatedOrderNumber);
   };
   return <>
@@ -199,15 +201,22 @@ export default function Storefront() {
   }), [products, category, colorFilter, query]);
   const cartCount = cart.reduce((sum, line) => sum + line.qty, 0);
   const cartSubtotal = cart.reduce((sum, line) => sum + (products.find((p) => p.id === line.productId)?.price ?? 0) * line.qty, 0);
+  useEffect(() => {
+    // Checkout opened via the cart drawer (the COD form is right there).
+    if (drawer === 'cart' && cart.length > 0) trackInitiateCheckout(cartSubtotal, cartCount);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drawer]);
   const openProduct = (product: Product) => {
     const preferredVariant = colorFilter && product.variants.some((v) => v.id === colorFilter)
       ? colorFilter
       : selectedColors[product.id] ?? product.variants[0].id;
     setSelectedColors((state) => ({ ...state, [product.id]: preferredVariant }));
     setSelectedProduct(product); setDetailImage(0); setSelectedSize(product.sizes[0] ?? ''); setDrawer(null);
+    trackViewContent({ id: product.id, title: product.title, price: product.price });
   };
   const toggleFavorite = (id: string) => setFavorites((current) => current.includes(id) ? current.filter((x) => x !== id) : [...current, id]);
   const addToCart = (product: Product, variantId: string, size: string) => {
+    trackAddToCart({ id: product.id, title: product.title, price: product.price }, 1);
     setCart((current) => {
       const found = current.find((line) => line.productId === product.id && line.variantId === variantId && line.size === size);
       return found ? current.map((line) => line === found ? { ...line, qty: line.qty + 1 } : line) : [...current, { productId: product.id, variantId, size, qty: 1 }];
@@ -347,7 +356,7 @@ export default function Storefront() {
               <p className="mt-4 text-[12px] leading-6 text-[#77736D]">{rtl ? selectedProduct.descriptionAr : selectedProduct.description}</p>
               <div className="mt-6"><div className="mb-2.5 flex items-center justify-between"><span className="text-[11px] font-semibold">{t.color}</span><span className="text-[10px] text-[#77736D]">{rtl ? productVariant.nameAr : productVariant.name}</span></div><div className="flex gap-2.5">{selectedProduct.variants.map((v) => <button key={v.id} onClick={() => { setSelectedColors((state) => ({ ...state, [selectedProduct.id]: v.id })); setDetailImage(0); }} aria-label={rtl ? v.nameAr : v.name} title={rtl ? v.nameAr : v.name} className={`h-8 w-8 rounded-full border-[4px] border-paper transition ${productVariant.id === v.id ? 'ring-1 ring-ink' : 'ring-1 ring-[#D8D2C9]'}`} style={{ backgroundColor: v.hex }} />)}</div></div>
               {selectedProduct.sizes.length > 0 && <div className="mt-6"><div className="mb-2.5 flex items-center justify-between"><span className="text-[11px] font-semibold">{t.size}</span><button className="text-[10px] text-[#8A8379] underline underline-offset-2">{rtl ? 'دليل المقاسات' : 'Guide des tailles'}</button></div><div className="flex flex-wrap gap-2">{selectedProduct.sizes.map((size) => <button key={size} onClick={() => setSelectedSize(size)} className={`min-w-[43px] rounded-lg border px-3 py-2 text-[11px] font-medium transition ${selectedSize === size ? 'border-ink bg-ink text-white' : 'border-[#E0DBD2] bg-white text-ink hover:border-ink'}`}>{size}</button>)}</div></div>}
-              <div className="mt-6 grid grid-cols-2 gap-2"><button onClick={() => addToCart(selectedProduct, productVariant.id, selectedSize)} className="flex items-center justify-center gap-2 rounded-xl border border-ink px-3 py-3 text-[11px] font-bold transition hover:bg-[#F0EDE7]"><ShoppingBag size={15} />{t.addToCart}</button><button onClick={() => document.getElementById('cod-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' })} className="rounded-xl bg-ink px-3 py-3 text-[11px] font-bold text-white transition hover:bg-[#333]">{t.placeOrder}</button></div>
+              <div className="mt-6 grid grid-cols-2 gap-2"><button onClick={() => addToCart(selectedProduct, productVariant.id, selectedSize)} className="flex items-center justify-center gap-2 rounded-xl border border-ink px-3 py-3 text-[11px] font-bold transition hover:bg-[#F0EDE7]"><ShoppingBag size={15} />{t.addToCart}</button><button onClick={() => { trackInitiateCheckout(selectedProduct.price, 1); document.getElementById('cod-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }} className="rounded-xl bg-ink px-3 py-3 text-[11px] font-bold text-white transition hover:bg-[#333]">{t.placeOrder}</button></div>
               <div className="mt-8 border-t border-[#E7E2D9] pt-6"><h3 className="font-serif text-[19px]">{t.details}</h3><p className="mt-2 text-[11px] leading-5 text-[#77736D]">{rtl ? 'تفاصيل أنيقة وجودة مختارة بعناية. توصيل مع الدفع عند الاستلام إلى كل الولايات.' : t.composition}</p><div className="mt-4 flex items-center gap-2 rounded-xl bg-[#F1EEE8] px-3 py-3 text-[10px] text-[#69645D]"><Truck size={15} className="text-sand" />{t.deliveryInfo}</div></div>
               <div className="mt-8 border-t border-[#E7E2D9] pt-6"><h3 className="font-serif text-[19px]">{rtl ? 'آراء الزبائن' : 'Avis clients'}</h3><p className="mt-3 rounded-xl bg-white p-4 text-[11px] leading-5 text-[#77736D]">{rtl ? 'لا توجد تقييمات منشورة لهذا المنتج بعد.' : 'Aucun avis publié pour le moment.'}</p></div>
               <div id="cod-form" className="mt-8 scroll-mt-6 border-t border-[#E7E2D9] pt-6"><div className="mb-4"><p className="text-[9px] font-bold tracking-[.18em] text-sand">{t.cod.toUpperCase()}</p><h3 className="mt-1 font-serif text-[21px]">{t.titleForm}</h3><p className="mt-1 text-[10px] text-[#817B73]">{t.orderTrust}</p></div><CodForm subtotal={selectedProduct.price} lang={lang} t={t} items={selectedOrderItems} rates={rates} compact /></div>

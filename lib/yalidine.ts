@@ -1,13 +1,13 @@
 import { getEnv } from './cloudflare';
 
 /**
- * Shared helpers for the Yalidine courier API (`https://api.yalidine.com/v1`).
+ * Shared helpers for the Yalidine courier API (`https://api.yalidine.app/v1`).
  * Authentication uses the `YALIDINE_API_ID` / `YALIDINE_API_TOKEN` runtime
  * secrets through the `X-API-ID` / `X-API-TOKEN` headers. All array payloads
  * coming from or going to D1 round-trip through JSON.stringify/JSON.parse.
  */
 
-export const YALIDINE_BASE_URL = 'https://api.yalidine.com/v1';
+export const YALIDINE_BASE_URL = 'https://api.yalidine.app/v1';
 
 export type YalidineCredentials = { apiId: string; apiToken: string };
 

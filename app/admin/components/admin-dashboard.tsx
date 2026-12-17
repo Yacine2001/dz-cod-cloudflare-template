@@ -67,19 +67,35 @@ export default function AdminDashboard() {
   const [busy, setBusy] = useState(false);
   const [savingRate, setSavingRate] = useState<number | null>(null);
   const [rateDrafts, setRateDrafts] = useState<Record<number, { home: string; desk: string; active: boolean }>>({});
+  const [senderWilaya, setSenderWilaya] = useState('16');
+  const [metaPixelId, setMetaPixelId] = useState('');
+  const [tiktokPixelId, setTiktokPixelId] = useState('');
+  const [pixelEnabled, setPixelEnabled] = useState(true);
+  const [savingSettings, setSavingSettings] = useState<'sender' | 'pixels' | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncProgress, setSyncProgress] = useState('');
+  const [syncCountdown, setSyncCountdown] = useState<number | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true); setError('');
     try {
-      const [orderData, productData, bannerData, categoryData, rateData] = await Promise.all([
+      const [orderData, productData, bannerData, categoryData, rateData, settingsData] = await Promise.all([
         api<{ orders: DbOrder[] }>('/api/admin/orders'),
         api<{ products: DbProduct[] }>('/api/admin/products'),
         api<{ banners: DbBanner[] }>('/api/admin/banners'),
         api<{ categories: Category[] }>('/api/admin/categories'),
         api<{ rates: DbRate[] }>('/api/admin/shipping-rates'),
+        api<{ settings: { sender_wilaya_id: number; meta_pixel_id: string | null; tiktok_pixel_id: string | null; pixel_enabled: boolean } | null }>('/api/admin/settings'),
       ]);
       setOrders(orderData.orders); setProducts(productData.products);
       setBanners(bannerData.banners); setCategories(categoryData.categories);
+      const settings = settingsData.settings;
+      if (settings) {
+        setSenderWilaya(String(settings.sender_wilaya_id ?? 16));
+        setMetaPixelId(settings.meta_pixel_id ?? '');
+        setTiktokPixelId(settings.tiktok_pixel_id ?? '');
+        setPixelEnabled(Boolean(settings.pixel_enabled));
+      }
       const fetched = rateData.rates; setRates(fetched);
       const drafts: Record<number,{home:string;desk:string;active:boolean}> = {};
       fetched.forEach((r) => drafts[r.wilaya_code] = { home: String(r.home_price_dzd), desk: String(r.desk_price_dzd), active: r.is_active });
@@ -132,6 +148,79 @@ export default function AdminDashboard() {
     } catch (err) { flash(err instanceof Error ? err.message : 'Erreur serveur.'); }
     setSavingRate(null);
   };
+  const saveSender = async () => {
+    setSavingSettings('sender');
+    try {
+      await api('/api/admin/settings', jsonInit('PUT', { sender_wilaya_id: Number(senderWilaya) }));
+      flash('Wilaya de départ enregistrée.');
+    } catch (err) { flash(err instanceof Error ? err.message : 'Erreur serveur.'); }
+    setSavingSettings(null);
+  };
+  const savePixels = async () => {
+    setSavingSettings('pixels');
+    try {
+      await api('/api/admin/settings', jsonInit('PUT', { meta_pixel_id: metaPixelId.trim(), tiktok_pixel_id: tiktokPixelId.trim(), pixel_enabled: pixelEnabled }));
+      flash('Paramètres Pixel enregistrés.');
+    } catch (err) { flash(err instanceof Error ? err.message : 'Erreur serveur.'); }
+    setSavingSettings(null);
+  };
+  /** Runs the 4 sequential Yalidine calls (fees 1–20, 21–40, 41–58, centers) with 60s rate-limit resume. */
+  const runYalidineSync = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    const steps = [
+      { label: 'Tarifs 1–20', step: 'fees', start: 1, end: 20 },
+      { label: 'Tarifs 21–40', step: 'fees', start: 21, end: 40 },
+      { label: 'Tarifs 41–58', step: 'fees', start: 41, end: 58 },
+      { label: 'Stop desks (centers)', step: 'centers', start: 0, end: 0 },
+    ];
+    let failed = false;
+    try {
+      for (let i = 0; i < steps.length; i++) {
+        let current = steps[i];
+        for (;;) {
+          setSyncProgress(`Étape ${i + 1}/4 — ${current.label}…`);
+          const url = current.step === 'fees'
+            ? `/api/yalidine/sync?step=fees&start=${current.start}&end=${current.end}`
+            : '/api/yalidine/sync?step=centers';
+          const response = await fetch(url, { method: 'POST' });
+          const data: any = await response.json().catch(() => ({}));
+          if (data?.rate_limited) {
+            if (current.step === 'fees' && typeof data.failed_wilaya === 'number' && data.failed_wilaya >= current.start && data.failed_wilaya <= current.end) {
+              current = { ...current, start: data.failed_wilaya };
+            }
+            for (let seconds = 60; seconds > 0; seconds--) {
+              setSyncCountdown(seconds);
+              await new Promise((resolve) => setTimeout(resolve, 1000));
+            }
+            setSyncCountdown(null);
+            continue;
+          }
+          if (!response.ok || data?.ok === false) {
+            flash(data?.error ?? `Échec de l’étape ${current.label}.`);
+            failed = true;
+            break;
+          }
+          break;
+        }
+        if (failed) break;
+      }
+    } finally {
+      setSyncing(false);
+      setSyncProgress('');
+      setSyncCountdown(null);
+    }
+    if (!failed) {
+      flash('Synchronisation Yalidine terminée.');
+      try {
+        const rateData = await api<{ rates: DbRate[] }>('/api/admin/shipping-rates');
+        setRates(rateData.rates);
+        const drafts: Record<number, { home: string; desk: string; active: boolean }> = {};
+        rateData.rates.forEach((r) => drafts[r.wilaya_code] = { home: String(r.home_price_dzd), desk: String(r.desk_price_dzd), active: r.is_active });
+        setRateDrafts(drafts);
+      } catch { /* keep the current table on refresh failure */ }
+    }
+  };
 
   const tabs: { id:Tab; label:string; icon: typeof ClipboardList }[] = [
     { id:'orders', label:'Commandes', icon:ClipboardList }, { id:'catalog', label:'Catalogue', icon:Boxes }, { id:'banners', label:'Bannières', icon:ImageIcon }, { id:'shipping', label:'Livraison · 58 wilayas', icon:MapPinned },
@@ -174,7 +263,34 @@ export default function AdminDashboard() {
         </>}
         {tab==='catalog'&&<section><div className="mb-5 flex items-end justify-between"><div><p className="text-[10px] font-semibold uppercase tracking-[.16em] text-[#9A6D43]">Gestion boutique</p><h2 className="mt-1 font-serif text-[29px]">Catalogue produits</h2><p className="mt-1 text-[11px] text-[#88847C]">{products.length} produits dans votre boutique</p></div><button onClick={()=>setProductModal('new')} className="flex items-center gap-2 rounded-lg bg-[#20211F] px-4 py-3 text-[11px] font-bold text-white"><Plus size={15}/>Nouveau produit</button></div><div className="admin-panel overflow-hidden"><div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3">{products.map((p)=><article key={p.id} className="rounded-xl border border-[#EBE7DF] bg-white p-4"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><h3 className="truncate text-[13px] font-semibold">{p.title_fr}</h3><p className="mt-1 truncate text-[11px] text-[#77736D]" dir="rtl">{p.title_ar}</p></div><span className={`shrink-0 rounded-full px-2 py-1 text-[9px] font-bold ${p.in_stock?'bg-emerald-50 text-emerald-700':'bg-red-50 text-red-700'}`}>{p.in_stock?'En stock':'Épuisé'}</span></div><div className="mt-4 flex items-end justify-between"><div><b dir="ltr" className="block text-[13px] tabular-nums">{money(Number(p.price_dzd))}</b><span className="mt-1 block text-[9px] text-[#969087]">{categories.find(c=>c.id===p.category_id)?.name_fr??'Sans catégorie'} · {(p.colors??[]).length} couleur(s)</span></div><div className="flex gap-1.5"><button onClick={()=>setProductModal(p)} className="rounded-lg border border-[#E8E3DA] p-2 hover:bg-[#F7F5F1]" title="Modifier"><Pencil size={14}/></button><button onClick={()=>void (async()=>{if(!confirm(`Supprimer « ${p.title_fr} » ?`))return; try{await api(`/api/admin/products/${p.id}`,{method:'DELETE'});setProducts(x=>x.filter(y=>y.id!==p.id));flash('Produit supprimé.');}catch(err){flash(err instanceof Error?err.message:'Erreur serveur.');}})()} className="rounded-lg border border-[#E8E3DA] p-2 text-[#A85045] hover:bg-red-50" title="Supprimer"><Trash2 size={14}/></button></div></div></article>)}{products.length===0&&<div className="col-span-full py-16 text-center text-[12px] text-[#969087]">Aucun produit pour le moment.</div>}</div></div></section>}
         {tab==='banners'&&<section><div className="mb-5 flex items-end justify-between"><div><p className="text-[10px] font-semibold uppercase tracking-[.16em] text-[#9A6D43]">Accueil de la boutique</p><h2 className="mt-1 font-serif text-[29px]">Bannières hero</h2><p className="mt-1 text-[11px] text-[#88847C]">Gérez le carrousel principal en français et en arabe.</p></div><button onClick={()=>setBannerModal('new')} className="flex items-center gap-2 rounded-lg bg-[#20211F] px-4 py-3 text-[11px] font-bold text-white"><Plus size={15}/>Ajouter une bannière</button></div><div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{banners.map((b)=><article key={b.id} className="admin-panel overflow-hidden"><div className="relative h-[180px] bg-[#E9E4DA]"><img src={b.image_url} alt="" className="h-full w-full object-cover"/><span className={`absolute start-3 top-3 rounded-full px-2.5 py-1 text-[9px] font-bold ${b.is_active?'bg-emerald-700 text-white':'bg-white/90 text-[#68635D]'}`}>{b.is_active?'Active':'Inactive'}</span></div><div className="p-4"><div className="flex items-start justify-between gap-2"><div className="min-w-0"><h3 className="truncate text-[13px] font-semibold">{b.title_fr}</h3><p dir="rtl" className="mt-1 truncate text-[12px] text-[#77736D]">{b.title_ar}</p><p className="mt-2 text-[9px] text-[#969087]">Lien catégorie : /{b.link_slug}</p></div><button onClick={()=>setBannerModal(b)} className="rounded-lg border border-[#E8E3DA] p-2 hover:bg-[#F7F5F1]" title="Modifier"><Pencil size={14}/></button></div><div className="mt-3 flex items-center justify-between border-t border-[#F0EDE7] pt-3"><span className="text-[10px] text-[#77736D]">Afficher sur la boutique</span><button onClick={()=>void (async()=>{try{await api(`/api/admin/banners/${b.id}`,jsonInit('PUT',{is_active:!b.is_active}));setBanners(x=>x.map(y=>y.id===b.id?{...y,is_active:!y.is_active}:y));flash('État de la bannière mis à jour.');}catch(err){flash(err instanceof Error?err.message:'Erreur serveur.');}})()} className={`relative h-6 w-11 rounded-full transition ${b.is_active?'bg-emerald-700':'bg-[#D5D1C9]'}`}><span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition ${b.is_active?'end-1':'start-1'}`}/></button></div><button onClick={()=>void (async()=>{if(!confirm('Supprimer cette bannière ?'))return;try{await api(`/api/admin/banners/${b.id}`,{method:'DELETE'});setBanners(x=>x.filter(y=>y.id!==b.id));flash('Bannière supprimée.');}catch(err){flash(err instanceof Error?err.message:'Erreur serveur.');}})()} className="mt-3 flex items-center gap-1 text-[10px] font-semibold text-[#A85045]"><Trash2 size={13}/>Supprimer</button></div></article>)}{banners.length===0&&<div className="admin-panel col-span-full py-16 text-center text-[12px] text-[#969087]">Aucune bannière créée. Ajoutez une image hero pour l’accueil.</div>}</div></section>}
-        {tab==='shipping'&&<section><div className="mb-5"><p className="text-[10px] font-semibold uppercase tracking-[.16em] text-[#9A6D43]">Tarification nationale</p><h2 className="mt-1 font-serif text-[29px]">Tarifs de livraison</h2><p className="mt-1 text-[11px] text-[#88847C]">Modifiez les tarifs à domicile et stop desk des 58 wilayas.</p></div><div className="admin-panel overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE6] px-4 py-3"><span className="text-[11px] font-semibold">58 wilayas</span><span className="flex items-center gap-1 text-[9px] text-[#858078]"><Truck size={13}/> Tarifs en DZD · valeurs actives visibles sur la boutique</span></div><div className="overflow-x-auto"><table className="admin-table min-w-[780px]"><thead><tr><th>Code</th><th>Wilaya</th><th>À domicile (DA)</th><th>Stop desk (DA)</th><th>Active</th><th></th></tr></thead><tbody>{WILAYAS.map((w)=>{const draft=rateDrafts[w.code]??{home:'0',desk:'0',active:true};return <tr key={w.code}><td className="font-bold">{String(w.code).padStart(2,'0')}</td><td><span className="font-semibold">{w.fr}</span><span dir="rtl" className="ms-2 text-[10px] text-[#88847C]">{w.ar}</span></td><td><input inputMode="numeric" value={draft.home} onChange={(e)=>setRateDrafts(x=>({...x,[w.code]:{...draft,home:e.target.value}}))} className="admin-input !w-[115px]"/></td><td><input inputMode="numeric" value={draft.desk} onChange={(e)=>setRateDrafts(x=>({...x,[w.code]:{...draft,desk:e.target.value}}))} className="admin-input !w-[115px]"/></td><td><button onClick={()=>setRateDrafts(x=>({...x,[w.code]:{...draft,active:!draft.active}}))} className={`relative h-6 w-11 rounded-full transition ${draft.active?'bg-emerald-700':'bg-[#D5D1C9]'}`}><span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition ${draft.active?'end-1':'start-1'}`}/></button></td><td><button disabled={savingRate===w.code} onClick={()=>void saveRate(w)} className="rounded-lg border border-[#E4DED5] px-3 py-2 text-[10px] font-bold hover:bg-[#F5F2EC] disabled:opacity-50">{savingRate===w.code?'…':'Enregistrer'}</button></td></tr>})}</tbody></table></div></div></section>}
+        {tab==='shipping'&&<section><div className="mb-5"><p className="text-[10px] font-semibold uppercase tracking-[.16em] text-[#9A6D43]">Tarification nationale</p><h2 className="mt-1 font-serif text-[29px]">Tarifs de livraison</h2><p className="mt-1 text-[11px] text-[#88847C]">Modifiez les tarifs à domicile et stop desk des 58 wilayas.</p></div>
+        <div className="mb-5 grid gap-4 lg:grid-cols-2">
+          <div className="admin-panel p-4 sm:p-5">
+            <h3 className="text-[13px] font-bold">Livraison & Yalidine</h3>
+            <p className="mt-1 text-[10px] leading-4 text-[#88847C]">Wilaya de départ des tarifs Yalidine, puis synchronisation des tarifs, communes et stop desks depuis l’API Yalidine.</p>
+            <div className="mt-4 flex flex-wrap items-end gap-3">
+              <label className="block"><span className="mb-1.5 block text-[10px] font-semibold text-[#666159]">Wilaya de départ</span>
+                <select className="admin-input !w-[190px]" value={senderWilaya} onChange={(e)=>setSenderWilaya(e.target.value)}>{WILAYAS.map((w)=><option key={w.code} value={w.code}>{String(w.code).padStart(2,'0')} — {w.fr}</option>)}</select>
+              </label>
+              <button onClick={()=>void saveSender()} disabled={savingSettings!==null||syncing} className="rounded-lg bg-[#20211F] px-4 py-2.5 text-[11px] font-bold text-white transition hover:bg-[#3A3B38] disabled:opacity-50">{savingSettings==='sender'?'…':'Enregistrer'}</button>
+              <button onClick={()=>void runYalidineSync()} disabled={syncing||savingSettings!==null} className="flex items-center gap-2 rounded-lg border border-[#E4DED5] bg-white px-4 py-2.5 text-[11px] font-bold transition hover:bg-[#F5F2EC] disabled:opacity-50">{syncing?<span className="admin-spinner !h-3.5 !w-3.5"/>:<Truck size={14}/>}Synchroniser avec Yalidine</button>
+            </div>
+            {(syncProgress||syncCountdown!==null)&&<p role="status" className="mt-3 rounded-lg bg-[#F3ECE4] px-3 py-2.5 text-[10px] font-semibold text-[#8B6543]">{syncCountdown!==null?`Quota atteint — reprise automatique dans ${syncCountdown}s…`:syncProgress}</p>}
+          </div>
+          <div className="admin-panel p-4 sm:p-5">
+            <h3 className="text-[13px] font-bold">Marketing Pixels</h3>
+            <p className="mt-1 text-[10px] leading-4 text-[#88847C]">Suivi Meta (Facebook) et TikTok en DZD sur la boutique. Aucun événement n’est envoyé sur /admin ni quand le suivi est désactivé.</p>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <label className="block"><span className="mb-1.5 block text-[10px] font-semibold text-[#666159]">Meta Pixel ID</span><input className="admin-input" placeholder="123456789012345" value={metaPixelId} onChange={(e)=>setMetaPixelId(e.target.value)}/></label>
+              <label className="block"><span className="mb-1.5 block text-[10px] font-semibold text-[#666159]">TikTok Pixel ID</span><input className="admin-input" placeholder="ABCDEF123456" value={tiktokPixelId} onChange={(e)=>setTiktokPixelId(e.target.value)}/></label>
+            </div>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+              <label className="flex items-center gap-2 text-[11px] font-semibold"><button type="button" onClick={()=>setPixelEnabled((v)=>!v)} className={`relative h-6 w-11 rounded-full transition ${pixelEnabled?'bg-emerald-700':'bg-[#D5D1C9]'}`}><span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition ${pixelEnabled?'end-1':'start-1'}`}/></button>Activer le suivi Pixel</label>
+              <button onClick={()=>void savePixels()} disabled={savingSettings!==null||syncing} className="rounded-lg bg-[#20211F] px-4 py-2.5 text-[11px] font-bold text-white transition hover:bg-[#3A3B38] disabled:opacity-50">{savingSettings==='pixels'?'…':'Enregistrer'}</button>
+            </div>
+          </div>
+        </div>
+        <div className="admin-panel overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE6] px-4 py-3"><span className="text-[11px] font-semibold">58 wilayas</span><span className="flex items-center gap-1 text-[9px] text-[#858078]"><Truck size={13}/> Tarifs en DZD · valeurs actives visibles sur la boutique</span></div><div className="overflow-x-auto"><table className="admin-table min-w-[780px]"><thead><tr><th>Code</th><th>Wilaya</th><th>À domicile (DA)</th><th>Stop desk (DA)</th><th>Active</th><th></th></tr></thead><tbody>{WILAYAS.map((w)=>{const draft=rateDrafts[w.code]??{home:'0',desk:'0',active:true};return <tr key={w.code}><td className="font-bold">{String(w.code).padStart(2,'0')}</td><td><span className="font-semibold">{w.fr}</span><span dir="rtl" className="ms-2 text-[10px] text-[#88847C]">{w.ar}</span></td><td><input inputMode="numeric" value={draft.home} onChange={(e)=>setRateDrafts(x=>({...x,[w.code]:{...draft,home:e.target.value}}))} className="admin-input !w-[115px]"/></td><td><input inputMode="numeric" value={draft.desk} onChange={(e)=>setRateDrafts(x=>({...x,[w.code]:{...draft,desk:e.target.value}}))} className="admin-input !w-[115px]"/></td><td><button onClick={()=>setRateDrafts(x=>({...x,[w.code]:{...draft,active:!draft.active}}))} className={`relative h-6 w-11 rounded-full transition ${draft.active?'bg-emerald-700':'bg-[#D5D1C9]'}`}><span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition ${draft.active?'end-1':'start-1'}`}/></button></td><td><button disabled={savingRate===w.code} onClick={()=>void saveRate(w)} className="rounded-lg border border-[#E4DED5] px-3 py-2 text-[10px] font-bold hover:bg-[#F5F2EC] disabled:opacity-50">{savingRate===w.code?'…':'Enregistrer'}</button></td></tr>})}</tbody></table></div></div></section>}
         </>}
       </div>
     </div>

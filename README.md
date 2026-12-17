@@ -54,17 +54,33 @@ Use Node.js 20.9+ (Next.js 16 requirement). Open http://localhost:3000. `next de
 | `/api/admin/shipping-rates` | GET/PUT | All 58 wilaya rates; `communes`/`stopdesks` JSON columns preserved. |
 | `/api/admin/banners`, `/api/admin/categories` | GET/POST + `[id]` PUT/DELETE | Hero banners and categories. |
 | `/api/admin/upload` | POST | `multipart/form-data` image → R2 at `{folder}/{timestamp}-{filename}`, returns `{ url: `${R2_PUBLIC_URL}/${key}` }`. |
-| `/api/yalidine/sync` | POST | Chunked Yalidine sync (see below). |
+| `/api/yalidine/sync` | POST | Yalidine sync: `?step=fees&start=1&end=20` (also 21–40, 41–58) and `?step=centers` (see below). |
 | `/api/yalidine/dispatch` | POST | Chunked Yalidine dispatch (see below). |
 
 All `/api/admin/*` and `/api/yalidine/*` routes (except login/logout) require the `admin_session` cookie.
 
 ## Courier adapter (Yalidine)
 
-Set `YALIDINE_API_ID` and `YALIDINE_API_TOKEN` (headers `X-API-ID` / `X-API-TOKEN` against `https://api.yalidine.com/v1`).
+Set `YALIDINE_API_ID` and `YALIDINE_API_TOKEN` (headers `X-API-ID` / `X-API-TOKEN` against `https://api.yalidine.app/v1`).
 
-- `POST /api/yalidine/sync` keeps the chunked fee/center sync: `/v1/fees/` and `/v1/centers/` are fetched with `start`..`end` wilaya ranges in chunks of 10. Home/desk fees upsert `shipping_rates.home_price_dzd`/`desk_price_dzd`, communes and stop desks are stored as JSON arrays, and `courier_settings.last_synced_at` records the sync time. Manual `is_active` flags are preserved — activate wilayas in the admin delivery table before enabling checkout for them.
+- `POST /api/yalidine/sync?step=fees&start=1&end=20` (also `21–40`, `41–58`) loops `to_wilaya_id` from `start` to `end`, calling `GET /v1/fees/?from_wilaya_id=${sender_wilaya_id}&to_wilaya_id=${toWilayaId}` one wilaya at a time (`sender_wilaya_id` comes from `courier_settings`). Each response's `second-quota-left` / `minute-quota-left` headers are honored: on HTTP `429` or `minute-quota-left = 0` the route returns `{ ok: false, rate_limited: true, failed_wilaya, updated_count }` and the admin UI waits 60s before resuming from `failed_wilaya`; otherwise it waits 250ms (1100ms when `second-quota-left <= 1`). `per_commune` (array or object) is normalized into the JSON `communes` column (`{ id, name, home_fee, desk_fee }`), and the primary positive Home rate (`express_home`/`home_fee`, else the mode across communes) and Stop Desk rate (`express_desk`/`desk_fee`, else mode) are written to `home_price_dzd`/`desk_price_dzd` with `is_active = 1` — missing rates are never replaced with hardcoded fallbacks.
+- `POST /api/yalidine/sync?step=centers` paginates `GET /v1/centers/` via `has_more`/`next_page`, groups Stop Desk centers per wilaya into the JSON `stopdesks` column (`{ id, name, address, commune_id, commune_name }`), and updates `courier_settings.last_synced_at` (`id = 1`).
+- The `/admin` **Livraison & Yalidine** card drives both steps ("Synchroniser avec Yalidine") with live progress and an automatic 60s rate-limit countdown & resume, plus the **Wilaya de départ** selector.
 - `POST /api/yalidine/dispatch` with `{ "order_ids": [...] }` (defaults to every `pending_dispatch` order) builds Yalidine parcels from `orders` and posts them to `/v1/parcels/` in chunks of 100, writing `tracking_code`, `bordereau_url`, `courier_provider = 'yalidine'`, and `courier_status` back to `orders`. Map the parcel fields to your courier account's current API specification before production use. API credentials never reach browser code.
+
+## Marketing Pixels (Meta + TikTok)
+
+The `/admin` **Marketing Pixels** card stores `meta_pixel_id`, `tiktok_pixel_id`, and `pixel_enabled` in `courier_settings` (`id = 1`). `lib/pixels.ts` + `components/MarketingPixels.tsx` load those settings from `GET /api/storefront`, inject the Meta Pixel and TikTok Pixel scripts, and track five SSR-safe events in **DZD** (`currency: 'DZD'`):
+
+| Event | Meta | TikTok | Fired on |
+| --- | --- | --- | --- |
+| Page view | `PageView` | `page()` | every route change |
+| Product view | `ViewContent` | `ViewContent` | opening a product |
+| Add to cart | `AddToCart` | `AddToCart` | adding a product to the cart |
+| Checkout open | `InitiateCheckout` | `InitiateCheckout` | "Commander maintenant" or opening the cart drawer with items |
+| Order confirmed | `Purchase` (`eventID: order_number`) | `CompletePayment` (`event_id: order_number`) | successful COD checkout, deduplicated per order number via `sessionStorage` |
+
+No event is ever sent on `/admin` pages or while `pixel_enabled` is false.
 
 ## Features
 
@@ -72,7 +88,7 @@ Set `YALIDINE_API_ID` and `YALIDINE_API_TOKEN` (headers `X-API-ID` / `X-API-TOKE
 - French / Arabic storefront, RTL in Arabic, and strictly LTR tabular DZD amounts.
 - COD orders from the product detail and cart checkout, phone validation, dynamic shipping fee (free above the configured threshold), WhatsApp handoff, and order-number confirmation modal.
 - Protected admin login and dashboard: date-range KPIs, order search/status/delete/CSV, product CRUD with color variants/images/sizes/stock (R2 uploads), banner CRUD, and all-58-wilaya inline delivery-rate editing.
-- Yalidine sync & dispatch API routes backed by D1.
+- Yalidine sync & dispatch API routes backed by D1, and configurable Meta + TikTok Pixel tracking in DZD (`courier_settings` pixels).
 
 ## Notes
 
