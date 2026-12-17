@@ -90,6 +90,10 @@ No event is ever sent on `/admin` pages or while `pixel_enabled` is false.
 - Protected admin login and dashboard: date-range KPIs, order search/status/delete/CSV, product CRUD with color variants/images/sizes/stock (R2 uploads), banner CRUD, and all-58-wilaya inline delivery-rate editing.
 - Yalidine sync & dispatch API routes backed by D1, and configurable Meta + TikTok Pixel tracking in DZD (`courier_settings` pixels).
 
+## Demo data
+
+To preview a storefront without entering products by hand, open `/admin` → **Catalogue produits** → **Charger démo boutique**. It seeds 6 bilingual demo products (`demo-01`…`demo-06` — abaya, robe, ensemble, caftan, sac, sneakers with FR/AR copy, DZD prices + compare-at discounts, letter & numeric sizes, colored variants with images) and 2 sliding banners (`demo-banner-1/2`) via `INSERT OR IGNORE`, so it is safe to run repeatedly. **Supprimer démo** removes exactly those `demo-%` records (products and banners) — real client data is never touched. The same data ships as `d1/seed.sql` for `npx wrangler d1 execute dz-cod-store --local --file=d1/seed.sql` (or `--remote`); the one-click API is `POST`/`DELETE /api/admin/seed-demo` behind the admin session.
+
 ## Notes
 
 Images can be external URLs or public R2 URLs stored in product color variants and banner records. Removing a preview only removes its URL from the form; it does not delete the stored object. Uploads are compressed in the browser before sending. The schema has no customer reviews table, so the storefront shows an honest empty-state review block until one is added. Ratings, favorites, and cart contents are not persisted across sessions. Confirm courier endpoints and pricing before live fulfillment.

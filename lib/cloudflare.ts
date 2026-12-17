@@ -10,7 +10,7 @@ export interface D1Query {
   bind(...values: unknown[]): D1Query;
   first<T = Record<string, unknown>>(): Promise<T | null>;
   all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
-  run(): Promise<{ success: boolean }>;
+  run(): Promise<{ success: boolean; meta?: { changes?: number } }>;
 }
 
 export interface D1Database {
@@ -72,6 +72,12 @@ export async function dbFirst<T = Record<string, unknown>>(db: D1Database, sql: 
 /** Runs a parameterized INSERT/UPDATE/DELETE statement. */
 export async function dbRun(db: D1Database, sql: string, ...params: unknown[]): Promise<void> {
   await db.prepare(sql).bind(...params).run();
+}
+
+/** Runs a statement and returns the number of rows actually changed. */
+export async function dbRunCount(db: D1Database, sql: string, ...params: unknown[]): Promise<number> {
+  const result = await db.prepare(sql).bind(...params).run();
+  return result.meta?.changes ?? 0;
 }
 
 /**
